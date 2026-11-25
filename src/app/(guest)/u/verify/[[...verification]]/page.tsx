@@ -1,129 +1,207 @@
-"use client"
+"use client";
 import Done from '@/app/done';
-import { confirmEmailLink, verifyEmailWithCode } from '@/flare';
+import { confirmEmailLink, sendEmailVerification, verifyEmailWithCode } from '@/flare';
 import { _, dynamic } from "@zuzjs/core";
 import { FlareErrors } from '@zuzjs/flare';
-import { Box, Button, Cover, css, Form, Group, PinInput, Text, useSnack } from '@zuzjs/ui';
-import Link from 'next/link';
+import { Box, Button, Cover, Form, Group, PinInput, Text, useSnack, useToast } from '@zuzjs/ui';
 import { useParams, useRouter } from 'next/navigation';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-const Verify : React.FC = (_props) => {
+const safeDecode = (value?: string): string => {
+    if (!value) return '';
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return value;
+    }
+};
 
-    const router = useRouter()
-    const [ token, em ] = useParams().verification ?? [ `token`, `em` ]
-    const [ resend, setSend ] = useState(false)
-    const [ verifying, setVerifying ] = useState(true)
-    const [ result, setResult ] = useState<{
+const Verify: React.FC = () => {
+    const router = useRouter();
+    const params = useParams();
+    const segments = Array.isArray(params.verification) ? params.verification : [];
+    const token = segments[0] ?? '';
+    const em = segments[1] ?? '';
+    const decodedToken = safeDecode(token);
+    const decodedEmail = safeDecode(em);
+    const isCodeFlow = Boolean(token && _(token).isEmail());
+    const targetEmail = isCodeFlow ? decodedToken : decodedEmail;
+
+    const [canResend, setCanResend] = useState(false);
+    const [resending, setResending] = useState(false);
+    const [verifying, setVerifying] = useState(!isCodeFlow && Boolean(token));
+    const [result, setResult] = useState<{
         type: `success` | `error`;
         code: string;
         title: string;
         message: string;
-    } | null>(null)
-    const snack = useSnack()
-    const verifyingRef = useRef(false)
+    } | null>(() =>
+        !token
+            ? {
+                  code: `missing_token`,
+                  type: `error`,
+                  title: `Invalid Verification Link`,
+                  message: `The verification link is missing or incomplete.`,
+              }
+            : null,
+    );
+    const snack = useSnack();
+    const toast = useToast();
+    const verifyingRef = useRef(false);
 
-    const onSuccess = (resp : dynamic) => {
-        setVerifying(false)
+    const onSuccess = useCallback((resp: dynamic) => {
+        setVerifying(false);
         setResult({
             code: `verified`,
             type: `success`,
-            title: `Good Job, ${resp.name ?? `That was easy :)`}`,
-            message: `Your account is verified now. Continue to Login`
-        })
-    }
+            title: `Good Job, ${resp?.name ?? `That was easy :)`}`,
+            message: `Your account is verified now. Continue to Login`,
+        });
+    }, []);
 
-    const autoVerify = async () => {
-        
-        if ( verifyingRef.current ) return
-        verifyingRef.current = true
-
-        setVerifying(true)
-        confirmEmailLink(token, decodeURIComponent(em))
-            .then(onSuccess)
-            .catch(err => {
-                setVerifying(false)
-                setResult({
-                    code: err.error,
-                    type: `error`,
-                    title: err.error == FlareErrors.authEmailAlreadyVerified ? `Already verified` : `Verification failed`,
-                    message: err.error == FlareErrors.authEmailAlreadyVerified ? `Your account is already verified. Continue to Login` : err.message ?? `Verification failed`
-                })
+    const handleResend = useCallback(() => {
+        if (!targetEmail || resending) return;
+        setResending(true);
+        sendEmailVerification(targetEmail)
+            .then(() => {
+                toast.success(`Verification code resent. Please check your inbox.`);
+                setCanResend(false);
             })
-    }
+            .catch((err) => {
+                toast.error(err?.message || `Failed to resend verification email.`);
+            })
+            .finally(() => {
+                setResending(false);
+            });
+    }, [targetEmail, resending, toast]);
 
     useEffect(() => {
-        
-        document.title = `Verify Email`
-        
-        if ( token && _(token).isEmail() ){
-            setVerifying(false)
-            setTimeout(() => {
-                setSend(true)
-            }, 10_000)
+        document.title = `Verify Email`;
+
+        if (!token) return;
+
+        if (isCodeFlow) {
+            const timer = setTimeout(() => {
+                setCanResend(true);
+            }, 10_000);
+            return () => clearTimeout(timer);
         }
-        else autoVerify()
 
-    }, [])
+        if (verifyingRef.current) return;
+        verifyingRef.current = true;
 
-    return <Group
-        as={`h:100vh w:50vw bg:$surface abs abc flex aic jcc p:150 cols gap:15`}>
-        <Cover when={verifying} message={`verfying...`} />
-        { result ? <Done 
-            type={result.type}
-            title={result.title} 
-            message={result.message}
-            action={{
-                label: result.code == `verified` ? `Login` : `Re-try`,
-                onClick: () => {
-                    if ( result.code == `verified` ){
-                        router.push(`/u/signin`)
-                    }
-                }
-            }} />
-        : <Form 
-            name={`verify`}
-            onSubmit={async (data:dynamic) => {
-                setVerifying(true)
-                verifyEmailWithCode(decodeURIComponent(token), data.code)
-                    .then(onSuccess)
-                    .catch(err => {
-                        setVerifying(false)
-                        const s = snack.ok({
-                            title: err.error == FlareErrors.authEmailAlreadyVerified ? `Already verified` : `Verification failed`,
-                            message: err.error == FlareErrors.authEmailAlreadyVerified ? `Your account is already verified. Continue to Login` : err.message ?? `Verification failed`,
-                            icon: `frame`,
-                            sticky: true
-                        }, {
-                            label: err.error == FlareErrors.authInvalidToken ? `Re-send code` : err.error == FlareErrors.authEmailAlreadyVerified ? `Sign in` : `Ok`,
-                            onClick: (e) => {
-                                if ( err.error == FlareErrors.authInvalidToken  ){
-                                    router.push(`/u/recover?resend=1`)
-                                }
-                                else if ( err.error == FlareErrors.authEmailAlreadyVerified ){  
-                                    router.push(`/u/signin`)
-                                }
-                                else s.hide()
-                            }
-                        })
-                    })
-            }}
-            errors={{
-                code: `Verification Code is required`,
-            }}
-            as={`flex cols w:320 gap:12`}>
-            
-            <Text as={`s:18 mb:10`}>We have sent you a verification code{em ? <> to <b>{decodeURIComponent(em)}</b></> : null}</Text>
+        confirmEmailLink(decodedToken, decodedEmail)
+            .then(onSuccess)
+            .catch((err) => {
+                setVerifying(false);
+                const errCode = err?.code ?? err?.error ?? `verification_failed`;
+                const alreadyVerified = errCode === FlareErrors.authEmailAlreadyVerified;
+                setResult({
+                    code: errCode,
+                    type: alreadyVerified ? `success` : `error`,
+                    title: alreadyVerified ? `Already verified` : `Verification failed`,
+                    message: alreadyVerified
+                        ? `Your account is already verified. Continue to Login`
+                        : err?.message ?? `Verification failed`,
+                });
+            });
+    }, [token, isCodeFlow, decodedToken, decodedEmail, onSuccess]);
 
-            <PinInput name={`code`} as={`s:xl! b:900`} length={6} required />
-            
-            <Button type={`submit`} as={`mt:25 bold`}>Verify</Button>
+    const canProceedToLogin =
+        result?.code === `verified` || result?.code === FlareErrors.authEmailAlreadyVerified;
 
-            { resend && <Box as={`mt:25 s:16`}>Code not received? <Link href={`/u/recover?resend=1`} className={css(`tdn bold &hover(tdu)`)}>Re-send code</Link></Box> }
+    return (
+        <Group as={`h:100vh w:50vw bg:$surface abs abc flex aic jcc p:150 cols gap:15`}>
+            <Cover when={verifying} message={`Verifying...`} />
+            {result ? (
+                <Done
+                    type={result.type}
+                    title={result.title}
+                    message={result.message}
+                    action={{
+                        label: canProceedToLogin ? `Login` : `Back to Sign in`,
+                        onClick: () => {
+                            router.push(`/u/signin`);
+                        },
+                    }}
+                />
+            ) : (
+                <Form
+                    name={`verify`}
+                    onSubmit={async (data: dynamic) => {
+                        setVerifying(true);
+                        verifyEmailWithCode(targetEmail, data.code)
+                            .then(onSuccess)
+                            .catch((err) => {
+                                setVerifying(false);
+                                const errCode = err?.code ?? err?.error ?? null;
+                                const alreadyVerified = errCode === FlareErrors.authEmailAlreadyVerified;
+                                const invalidToken = errCode === FlareErrors.authInvalidToken;
 
-        </Form>}
-    </Group>
-}
+                                const s = snack.ok(
+                                    {
+                                        title: alreadyVerified ? `Already verified` : `Verification failed`,
+                                        message: alreadyVerified
+                                            ? `Your account is already verified. Continue to Login`
+                                            : err?.message ?? `Verification failed`,
+                                        icon: `frame`,
+                                        sticky: true,
+                                    },
+                                    {
+                                        label: invalidToken
+                                            ? `Re-send code`
+                                            : alreadyVerified
+                                              ? `Sign in`
+                                              : `Ok`,
+                                        onClick: () => {
+                                            if (invalidToken) {
+                                                s.hide();
+                                                handleResend();
+                                            } else if (alreadyVerified) {
+                                                router.push(`/u/signin`);
+                                            } else {
+                                                s.hide();
+                                            }
+                                        },
+                                    },
+                                );
+                            });
+                    }}
+                    errors={{
+                        code: `Verification Code is required`,
+                    }}
+                    as={`flex cols w:320 gap:12`}
+                >
+                    <Text as={`s:18 mb:10`}>
+                        We have sent you a verification code
+                        {targetEmail ? (
+                            <>
+                                {' '}to <b>{targetEmail}</b>
+                            </>
+                        ) : null}
+                    </Text>
+
+                    <PinInput name={`code`} as={`s:xl! b:900`} length={6} required />
+
+                    <Button type={`submit`} as={`mt:25 bold`}>Verify</Button>
+
+                    {canResend && targetEmail && (
+                        <Box as={`mt:25 s:16 flex aic gap:6`}>
+                            <Text as={`s:16`}>Code not received?</Text>
+                            <Button
+                                type={`button`}
+                                onClick={handleResend}
+                                disabled={resending}
+                                as={`bg:transparent! c:$text-primary bold p:0`}
+                            >
+                                {resending ? `Sending...` : `Re-send code`}
+                            </Button>
+                        </Box>
+                    )}
+                </Form>
+            )}
+        </Group>
+    );
+};
 
 export default Verify;

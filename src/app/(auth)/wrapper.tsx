@@ -1,69 +1,90 @@
-"use client"
-// import "@/app/css/app.scss";
+"use client";
 import { FB_PIXEL_ID, GA_MEASUREMENT_ID } from "@/config";
 import { hydrateAuthState } from "@/flare";
 import { Store } from "@/store";
 import { User } from "@/types";
 import { AuthConfigResponse } from "@zuzjs/flare";
 import { useFacebookPixel, useGoogleTagManager } from "@zuzjs/hooks";
-import createStore from "@zuzjs/store";
+import { useStore } from "@zuzjs/store";
 import { ReactNode, useEffect } from "react";
-import { SessionProvider } from "../providers/session";
+import { ensureStores, SessionProvider } from "../providers/session";
 
-const AuthWrapper = ({ children, currentUser, authConfig } : Readonly<{ 
-    children: ReactNode; 
-    currentUser: User,
-    authConfig: Omit<AuthConfigResponse, `csrfToken`>
+const AuthWrapper = ({
+    children,
+    currentUser,
+    authConfig,
+}: Readonly<{
+    children: ReactNode;
+    currentUser: User;
+    authConfig: Omit<AuthConfigResponse, "csrfToken">;
 }>) => {
+    const { provider: _provider, ...restCurrentUser } = currentUser;
+    void _provider;
+    const normalizedUid = restCurrentUser.uid ?? restCurrentUser.id ?? null;
 
-    const { provider, ...restCurrentUser } = currentUser
-    const normalizedUserState = {
+    // Ensure Store.App & Store.User are registered before hooks read them.
+    ensureStores(authConfig, {
         ...restCurrentUser,
-        uid: restCurrentUser.uid ?? restCurrentUser.id ?? null,
-        id: restCurrentUser.id ?? restCurrentUser.uid ?? null,
-    }
+        uid: normalizedUid,
+        id: normalizedUid,
+    });
 
-    const { Provider: UserProvider } = createStore(Store.User, normalizedUserState)
-    
-    const { trackPageView: sendGTPageView } = useGoogleTagManager(GA_MEASUREMENT_ID!)
-    const { trackPageView: sendFBPageView } = useFacebookPixel(FB_PIXEL_ID!)
+    const { dispatch: appDispatch } = useStore(Store.App);
+    const { dispatch: userDispatch } = useStore(Store.User);
 
-    useEffect(() => {
-        sendGTPageView()
-        sendFBPageView()
-    }, []);
+    const { trackPageView: sendGTPageView } = useGoogleTagManager(GA_MEASUREMENT_ID ?? undefined);
+    const { trackPageView: sendFBPageView } = useFacebookPixel(FB_PIXEL_ID ?? undefined);
 
     useEffect(() => {
+        if (GA_MEASUREMENT_ID) sendGTPageView();
+        if (FB_PIXEL_ID) sendFBPageView();
+    }, [sendGTPageView, sendFBPageView]);
 
-        const uid = normalizedUserState.uid ?? normalizedUserState.id ?? null
+    useEffect(() => {
+        if (authConfig && Object.keys(authConfig).length > 0) {
+            appDispatch({ authConfig });
+        }
+    }, [authConfig, appDispatch]);
 
-        if (!uid) {
+    useEffect(() => {
+        userDispatch({
+            ...restCurrentUser,
+            uid: normalizedUid,
+            id: normalizedUid,
+            loading: false,
+        });
+
+        if (!normalizedUid) {
             hydrateAuthState(null, {
                 source: "wrapper.initial",
                 markBootstrapAttempted: true,
                 syncSocket: true,
-            }).catch(() => undefined)
-            return
+            }).catch(() => undefined);
+            return;
         }
 
         hydrateAuthState(currentUser, {
             source: "wrapper.initial",
             markBootstrapAttempted: true,
             syncSocket: true,
-        }).catch(() => undefined)
-    }, [normalizedUserState.uid, normalizedUserState.id, normalizedUserState.email, normalizedUserState.emailVerified, normalizedUserState.name, normalizedUserState.picture, normalizedUserState.color])
+        }).catch(() => undefined);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [
+        normalizedUid,
+        restCurrentUser.email,
+        restCurrentUser.emailVerified,
+        restCurrentUser.name,
+        restCurrentUser.picture,
+        restCurrentUser.color,
+        restCurrentUser.ticket,
+        userDispatch,
+    ]);
 
+    return (
+        <SessionProvider options={{ clearOnSignOut: true }}>
+            {children}
+        </SessionProvider>
+    );
+};
 
-    return <SessionProvider options={{ clearOnSignOut: true }}>
-        <Main currentUser={currentUser} authConfig={authConfig}>{children}</Main>
-    </SessionProvider>
-    
-
-}
-
-const Main = ({ children, currentUser, authConfig } : { children: ReactNode; currentUser: User; authConfig: Omit<AuthConfigResponse, `csrfToken`> }) => {
-
-    return children
-}
-
-export default AuthWrapper
+export default AuthWrapper;

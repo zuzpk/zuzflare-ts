@@ -3,7 +3,7 @@
  * Called by the Flare client on WebSocket reconnect so it can re-authenticate
  * without triggering a token refresh.
  *
- * GET /api/flare-ticket
+ * GET /api/flare/ticket
  * Response: { ticket: string }
  */
 
@@ -19,16 +19,24 @@ export async function GET(req: NextRequest) {
         return oauth.response;
     }
 
-    const uid = oauth.user?.session?.uid;
+    const uid = oauth.user.session.uid;
     if (!uid) {
         return NextResponse.json({ error: "no_uid" }, { status: 401 });
     }
 
     try {
-        const adminTicket = await flareAdmin.auth().getTicket(uid).catch((err) => null);
-        return NextResponse.json({ ticket: adminTicket?.ticket ?? `ws:none` }, { status: 200 });
+        const adminTicket = await flareAdmin.auth().getTicket(uid, { tag: "wss" });
+        if (!adminTicket?.ticket) {
+            return NextResponse.json({ error: "ticket_unavailable" }, { status: 502 });
+        }
+
+        const res = NextResponse.json({ ticket: adminTicket.ticket }, { status: 200 });
+        for (const refreshedCookie of oauth.user.refreshed) {
+            res.headers.append("set-cookie", refreshedCookie);
+        }
+        return res;
     } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        return NextResponse.json({ error: "ticket_failed", message }, { status: 500 });
+        return NextResponse.json({ error: "ticket_failed", message }, { status: 502 });
     }
 }

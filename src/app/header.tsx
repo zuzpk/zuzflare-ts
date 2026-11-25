@@ -1,133 +1,118 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-/* eslint-disable @typescript-eslint/no-unused-vars */
-"use client"
-import { APP_NAME } from "@/config"
-import { getCurrentUser, onAuthStateChanged, signOut } from "@/flare"
-import { Store } from "@/store"
-import { User } from "@/types"
-import { useDelayed } from "@zuzjs/hooks"
-import { useStore } from "@zuzjs/store"
-import { AVATAR, Avatar, Box, Button, ColorScheme, css, Flex, Icon, ORIGIN, SheetHandler, Spinner, Text, useContextMenu, useDrawer } from "@zuzjs/ui"
-import Link from "next/link"
-import { usePathname, useRouter } from "next/navigation"
-import { useEffect, useRef } from "react"
+"use client";
+import { APP_NAME } from "@/config";
+import { onAuthStateChanged, signOut } from "@/flare";
+import { Store } from "@/store";
+import { User } from "@/types";
+import { useStore } from "@zuzjs/store";
+import { AVATAR, Avatar, Box, Button, ColorScheme, css, Flex, Icon, ORIGIN, Spinner, Text, useContextMenu } from "@zuzjs/ui";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef } from "react";
 
 const Header = () => {
-
-    const me = useStore<Pick<User, "uid" | "email" | "name" | "loading">>(
-        Store.User, 
-        s => ({ uid: s.uid, email: s.email, name: s.name, loading: s.loading }),
-        (prev, next) => (
+    const { dispatch: userDispatch, ...me } = useStore<Pick<User, "uid" | "email" | "name" | "loading">>(
+        Store.User,
+        (s) => ({ uid: s.uid, email: s.email, name: s.name, loading: s.loading }),
+        (prev, next) =>
             prev.uid === next.uid &&
             prev.email === next.email &&
             prev.name === next.name &&
-            prev.loading === next.loading
-        )
-    )
-    const toast = useRef<SheetHandler>(null)
-    const mounted = useDelayed()
-    const pathname = usePathname()
-    const router = useRouter()
-    // const userMenu = useRef<ContextMenuHandler>(null)
-    const userMenuParent = useRef<HTMLButtonElement>(null)
+            prev.loading === next.loading,
+    );
+    const router = useRouter();
+    const userMenuParent = useRef<HTMLButtonElement>(null);
     const { showMenu } = useContextMenu();
-    // const { remove } = useDB(LocalDB.You)
-    const drawer = useDrawer()
 
-
-    const _signOut = () => {
-
-        me.dispatch({ loading: true });
+    const handleSignOut = () => {
+        userDispatch({ loading: true });
         signOut()
             .then(() => {
-                router.push(`/?_=${Date.now()}`)
-                me.dispatch({ loading: false, uid: null, email: undefined })
+                userDispatch({ loading: false, id: null, uid: null, email: undefined, name: undefined });
+                router.push(`/?_=${Date.now()}`);
             })
             .catch(() => {
-                me.dispatch({ loading: false })
-            })
-        
-    }
+                userDispatch({ loading: false });
+            });
+    };
 
-    const showUserMenu = (ev: React.MouseEvent) => {
+    const showUserMenu = () => {
         showMenu(userMenuParent, {
             items: [
-                { label: `Signout`, onSelect: async () => {
-                    setTimeout(_signOut, 500)
-                } }
+                {
+                    label: `Signout`,
+                    onSelect: () => {
+                        handleSignOut();
+                    },
+                },
             ],
-            origin: ORIGIN.TopRight
-        })
-    }
+            origin: ORIGIN.TopRight,
+        });
+    };
 
     useEffect(() => {
-        const unsubscribe = onAuthStateChanged((user: any) => {
-            console.log(`Auth state changed`, getCurrentUser())
-            if (
-                (me.uid && user) || 
-                (!me.uid && user)
-            ){
-                me.dispatch({ 
-                    uid: user?.uid ?? null, 
-                    email: user?.email ?? null,
-                    name: user?.name ?? null,
-                })
+        const unsubscribe = onAuthStateChanged((user) => {
+            if (user) {
+                userDispatch({
+                    id: user.uid ?? null,
+                    uid: user.uid ?? null,
+                    email: user.email ?? undefined,
+                    name: (user as { name?: string }).name ?? undefined,
+                    loading: false,
+                });
+            } else {
+                userDispatch({
+                    id: null,
+                    uid: null,
+                    email: undefined,
+                    name: undefined,
+                    loading: false,
+                });
             }
-        })
+        });
 
         return () => {
-            if (typeof unsubscribe === "function") unsubscribe()
-        }
-    }, [me.name, me.dispatch])
+            if (typeof unsubscribe === "function") unsubscribe();
+        };
+    }, [userDispatch]);
 
+    return (
+        <Box as={[`header flex aic p:40,25 rel zIndex:99 &ph(p:20) h:70`]}>
+            <Box as={`logo flex aic flex:1`}>
+                <Link href={`/`} className={css(`tdn`)}>
+                    <Flex aic as={`app-logo rel -fx`} gap={10}>
+                        <Icon name={`ship`} as={`s:lg c:$primary opacity:0.5`} />
+                        <Text as={`s:lg bold`} tfx={`fog`}>{APP_NAME}</Text>
+                    </Flex>
+                </Link>
+            </Box>
 
-    return <Box as={[
-        `header flex aic p:40,25 rel zIndex:99 &ph(p:20) h:70`,
-    ]}>
-        <Box as={`logo flex aic flex:1`}>
-            <Link href={`/` as any} className={css(`tdn`)}><Flex aic as={`app-logo rel -fx`} gap={10}>
-                {/* <Image src="/imgs/flare-logo.svg" alt={APP_NAME} as={`w:75`} /> */}
-                <Icon name={`ship`} as={`s:lg c:$primary opacity:0.5`} />
-                <Text as={`s:lg bold`} tfx={`fog`}>{APP_NAME}</Text>
-                {/* <Text tfx={`fog`} as={`s:14 opacity:0.5`}>v{APP_VERSION}</Text> */}
-            </Flex></Link>
-            {/* <Button onClick={() => drawer.right(<Flex aic jcc cols>
-                    Hellow
-            </Flex>)}>Test Drawer</Button> */}
-        </Box> 
-
-        <Flex aic jce>
-
-            { me.loading ? <Spinner /> : 
-                me.uid ? <>
+            <Flex aic jce>
+                {me.loading ? (
+                    <Spinner />
+                ) : me.uid ? (
                     <Box as={`flex aic gap:10`}>
-                        <Button 
+                        <Button
                             ref={userMenuParent}
-                            onClick={(ev) => showUserMenu(ev as any)} as={`bg:transparent! c:$text flex aic gap:6`}>
+                            onClick={showUserMenu}
+                            as={`bg:transparent! c:$text flex aic gap:6`}
+                        >
                             <Avatar alt={me.name ?? `Z`} type={AVATAR.Square} />
                             <Icon name={`arrow-down`} as={`c:$text s:10`} />
                         </Button>
                     </Box>
-                    {/* <ContextMenu
-                    items={[
-                        { label: `Signout`, onSelect: signOut }
-                    ]}
-                    ref={userMenu} 
-                    offsetY={10}
-                    offsetX={20}
-                    parent={userMenuParent.current!} /> */}
-                </>
-            : <>
-                
-            <Link href={{ pathname: "/u/signin" }} className={css(`mr:20 flex aic gap:6 bg:$primary tdn p:6,10 r:$radius-xl c:$text-btn bold`)}>
-                <Icon name={`frame`} />
-                Sign in</Link>
-            </>}
-            <ColorScheme />
+                ) : (
+                    <Link
+                        href={{ pathname: "/u/signin" }}
+                        className={css(`mr:20 flex aic gap:6 bg:$primary tdn p:6,10 r:$radius-xl c:$text-btn bold`)}
+                    >
+                        <Icon name={`frame`} />
+                        Sign in
+                    </Link>
+                )}
+                <ColorScheme />
+            </Flex>
+        </Box>
+    );
+};
 
-        </Flex>
-    </Box>
-
-}
-
-export default Header
+export default Header;

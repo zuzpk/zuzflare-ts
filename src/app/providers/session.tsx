@@ -1,209 +1,246 @@
+"use client";
 import { onAuthStateChanged } from "@/flare";
-import { Store } from "@/store";
+import { AppStore, Store } from "@/store";
 import { CurrentUserState, SyncUserStoreOptions, User } from "@/types";
 import { _, dynamic } from "@zuzjs/core";
-import { FlareAuthUser } from "@zuzjs/flare";
+import { AuthConfigResponse, FlareAuthUser } from "@zuzjs/flare";
 import createStore, { useStore } from "@zuzjs/store";
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 
-export type UseSessionData<TUser extends Record<string, unknown> = FlareAuthUser> =
+export type SessionUser<TUser extends Record<string, unknown> = FlareAuthUser> =
     Omit<TUser, "accessToken" | "refreshToken" | "access_token" | "refresh_token"> & {
-        dispatch: (payload?: dynamic | undefined) => Promise<void>,
         loading: boolean;
+        id?: string | null;
+        uid?: string | null;
+        name?: string;
+        email?: string;
         picture?: string;
         color?: string;
-    }
+    };
 
-const initialSessionState: UseSessionData<any> = {
+export type UseSessionData<TUser extends Record<string, unknown> = FlareAuthUser> =
+    SessionUser<TUser> & {
+        dispatch: (payload?: dynamic | undefined) => Promise<void>;
+    };
+
+const initialSessionState: UseSessionData<Record<string, unknown>> = {
     id: null,
     uid: null,
     email: undefined,
     name: undefined,
-    funds: { available: 0, total: 0, hold: 0 },
     picture: undefined,
-    stack: [],
     loading: true,
-    dispatch: () => {}
-} as any;
+    dispatch: async () => {},
+};
 
-const { Provider } = createStore<UseSessionData<any>>(Store.Session, initialSessionState);
+// Register shared stores once at module load so any route (guest or auth)
+// can safely subscribe to Store.App, Store.User, and Store.Session.
+createStore(Store.App, AppStore.App);
+createStore(Store.User, {
+    loading: true,
+    uid: null,
+    id: null,
+});
+const { Provider } = createStore<UseSessionData<Record<string, unknown>>>(Store.Session, initialSessionState);
 
+export const ensureStores = (
+    authConfig?: Omit<AuthConfigResponse, "csrfToken">,
+    initialUser?: Partial<User>,
+) => {
+    createStore(Store.App, { ...AppStore.App, ...(authConfig ? { authConfig } : {}) });
+    createStore(Store.User, {
+        loading: false,
+        uid: null,
+        id: null,
+        ...(initialUser ?? {}),
+    });
+};
 
 export const useCurrentUser = () => {
-
     const [currentUser, setCurrentUser] = useState<CurrentUserState>({
         user: null,
         isLoading: true,
     });
 
     useEffect(() => {
-        const unsubscribe = onAuthStateChanged(user => {
-
+        const unsubscribe = onAuthStateChanged((user) => {
             const nextUser = (() => {
-                const nextId = (user as any)?.uid ?? (user as any)?.id
-                return nextId ? user : null
-            })()
+                const candidate = user as (FlareAuthUser & { id?: string | null }) | null;
+                const nextId = candidate?.uid ?? candidate?.id;
+                return nextId ? user : null;
+            })();
 
-            setCurrentUser(prev => {
-
+            setCurrentUser((prev) => {
                 if (prev.isLoading === false && !prev.user && !nextUser) {
                     return prev;
                 }
 
-                if (
-                    prev.isLoading === false && 
-                    _(prev.user).equals(nextUser)
-                ) {
+                if (prev.isLoading === false && _(prev.user).equals(nextUser)) {
                     return prev;
                 }
 
                 return {
                     user: nextUser,
                     isLoading: false,
-                }
-            })
-
-            
-        })
+                };
+            });
+        });
 
         return () => {
-            unsubscribe?.()
-        }   
-
-    }, [])
+            unsubscribe?.();
+        };
+    }, []);
 
     return currentUser;
-
-}
+};
 
 export const useSessionStore = <TUser extends Record<string, unknown> = FlareAuthUser>(): UseSessionData<TUser> => {
     return useStore(Store.Session);
 };
 
-export const useSession = <TUser extends Record<string, unknown> = FlareAuthUser>(): UseSessionData<TUser> => {
-    const { dispatch, ...store } = useStore(Store.Session);
-    return store as UseSessionData<TUser>;
+export const useSession = <TUser extends Record<string, unknown> = FlareAuthUser>(): SessionUser<TUser> => {
+    const { dispatch: _dispatch, ...store } = useStore<SessionUser<TUser>>(Store.Session);
+    void _dispatch;
+    return store as unknown as SessionUser<TUser>;
 };
 
-export const useSessionHook = ( options?: SyncUserStoreOptions ) => {
-
-    const userState = useStore<Pick<User, "id" | "uid" | "email" | "name" | "loading">>(
-        Store.User, 
-        s => ({ 
-            id: s.id, 
-            uid: s.uid, 
-            email: s.email, 
-            name: s.name, 
+export const useSessionHook = (options?: SyncUserStoreOptions) => {
+    const { dispatch: userDispatch, ...userState } = useStore<Pick<User, "id" | "uid" | "email" | "name" | "loading">>(
+        Store.User,
+        (s) => ({
+            id: s.id,
+            uid: s.uid,
+            email: s.email,
+            name: s.name,
             loading: s.loading,
-            funds: s.funds
         }),
-        (prev, next) => (
-            prev.id == next.id &&
+        (prev, next) =>
+            prev.id === next.id &&
             prev.uid === next.uid &&
             prev.email === next.email &&
             prev.name === next.name &&
-            prev.loading === next.loading
-        )
-    )
+            prev.loading === next.loading,
+    );
 
-    const authState = useCurrentUser()
-    const { dispatch } = useStore(Store.Session);
+    const authState = useCurrentUser();
+    const { dispatch: sessionDispatch } = useStore(Store.Session);
+
+    const rawAuthUser = (authState.user ?? {}) as Record<string, unknown>;
+    const authUserId = (rawAuthUser.id as string | null | undefined) ?? (rawAuthUser.uid as string | null | undefined) ?? null;
+    const authEmail = typeof rawAuthUser.email === "string" ? rawAuthUser.email : undefined;
+    const authName = typeof rawAuthUser.name === "string" ? rawAuthUser.name : undefined;
+    const includeName = options?.includeName;
+    const clearOnSignOut = options?.clearOnSignOut;
 
     useEffect(() => {
-        if ( authState.isLoading ) return
+        if (authState.isLoading) return;
 
-        const authUserId = (authState.user as any)?.id ?? (authState.user as any)?.uid ?? null
-
-        if ( authUserId ){
-            const authEmail = authState.user?.email
+        if (authUserId) {
             const payload: Partial<User> = {
                 id: authUserId,
                 uid: authUserId,
                 email: authEmail ?? userState.email,
+                loading: false,
+            };
+
+            if (includeName && authName && authName.trim().length > 0) {
+                payload.name = authName;
             }
 
-            if ( options?.includeName ){
-                const nextName = (authState.user as any)?.name
-                if ( typeof nextName === "string" && nextName.trim().length > 0 ) payload.name = nextName
+            if (
+                userState.id !== payload.id ||
+                userState.uid !== payload.uid ||
+                userState.email !== payload.email ||
+                userState.loading !== false ||
+                (payload.name !== undefined && userState.name !== payload.name)
+            ) {
+                userDispatch(payload);
             }
-
-            userState.dispatch(payload)
-            return
+            return;
         }
 
-        if ( options?.clearOnSignOut === true && (userState.id || userState.uid) ){
-            userState.dispatch({
+        if (clearOnSignOut === true && (userState.id || userState.uid || userState.loading)) {
+            userDispatch({
                 id: null,
                 uid: null,
                 email: undefined,
-                name: options?.includeName ? null : userState.name,
+                name: includeName ? undefined : userState.name,
                 loading: false,
-            })
+            });
         }
     }, [
-        authState.isLoading, 
-        (authState.user as any)?.id, 
-        authState.user?.email, 
-        userState.id, 
-        userState.uid, 
-        userState.email, 
-        userState.name, 
-        userState.dispatch, 
-        options?.includeName, 
-        options?.clearOnSignOut
-    ])
-
-    const { 
-        accessToken: _a, 
-        refreshToken: _r, 
-        access_token: _a2, 
-        refresh_token: _r2, 
-        avatar_url, 
-        ...safeUser 
-    } =
-        ((authState.user ?? {}) as any);
-
-    const isSignedOut = authState.isLoading === false && !authState.user
-    const shouldClearSession = options?.clearOnSignOut === true && isSignedOut
-
-    const _safeUser = safeUser as any
-
-    const safeUserWithFallback = {
-        ...safeUser,
-        id: shouldClearSession ? null : (_safeUser?.id ?? _safeUser?.uid ?? userState.id ?? userState.uid ?? null),
-        uid: shouldClearSession ? null : (_safeUser?.uid ?? _safeUser?.id ?? userState.uid ?? userState.id ?? null),
-        email: shouldClearSession ? undefined : (_safeUser?.email ?? userState.email),
-        name: shouldClearSession ? (options?.includeName ? null : undefined) : (_safeUser?.name ?? userState.name),
-        picture: avatar_url ?? safeUser.picture ?? undefined
-    }
-
-    useEffect(() => {
-        dispatch({
-            ...safeUserWithFallback,
-            loading: authState.isLoading,
-            dispatch: userState.dispatch,
-        });
-    }, [
-        authState.isLoading, 
-        shouldClearSession,
-        userState.id, 
-        userState.uid, 
-        userState.email, 
-        userState.name, 
-        avatar_url,
-        safeUser.picture
+        authState.isLoading,
+        authUserId,
+        authEmail,
+        authName,
+        userState.id,
+        userState.uid,
+        userState.email,
+        userState.name,
+        userState.loading,
+        userDispatch,
+        includeName,
+        clearOnSignOut,
     ]);
 
-}
+    const {
+        accessToken: _a,
+        refreshToken: _r,
+        access_token: _a2,
+        refresh_token: _r2,
+        avatar_url,
+        ...safeUser
+    } = rawAuthUser;
+    void _a;
+    void _r;
+    void _a2;
+    void _r2;
+
+    const isSignedOut = authState.isLoading === false && !authState.user;
+    const shouldClearSession = clearOnSignOut === true && isSignedOut;
+
+    const nextId = shouldClearSession ? null : (authUserId ?? userState.id ?? userState.uid ?? null);
+    const nextEmail = shouldClearSession ? undefined : (authEmail ?? userState.email);
+    const nextName = shouldClearSession
+        ? undefined
+        : (authName ?? userState.name);
+    const nextPicture = shouldClearSession
+        ? undefined
+        : ((avatar_url as string | undefined) ?? (safeUser.picture as string | undefined) ?? undefined);
+    const nextEmailVerified = shouldClearSession
+        ? undefined
+        : (safeUser.emailVerified as boolean | undefined);
+
+    useEffect(() => {
+        sessionDispatch({
+            ...safeUser,
+            id: nextId,
+            uid: nextId,
+            email: nextEmail,
+            name: nextName,
+            picture: nextPicture,
+            emailVerified: nextEmailVerified,
+            loading: authState.isLoading,
+            dispatch: userDispatch,
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [
+        authState.isLoading,
+        shouldClearSession,
+        nextId,
+        nextEmail,
+        nextName,
+        nextPicture,
+        nextEmailVerified,
+        sessionDispatch,
+        userDispatch,
+    ]);
+};
 
 export const SessionProviderWrapper: React.FC<{
-    children: React.ReactNode
+    children: React.ReactNode;
 }> = ({ children }) => {
-    return (
-        <Provider>
-            {children}
-        </Provider>
-    );
+    return <Provider>{children}</Provider>;
 };
 
 export const SessionProvider: React.FC<{
@@ -211,5 +248,5 @@ export const SessionProvider: React.FC<{
     children: React.ReactNode;
 }> = ({ options, children }) => {
     useSessionHook(options);
-    return children
+    return <>{children}</>;
 };

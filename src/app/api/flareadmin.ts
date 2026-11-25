@@ -1,8 +1,8 @@
-import { FLARE_APP_ID, FLARE_INTERNAL_SERVER_URL } from "@/flare-config";
+import { FLARE_ADMIN_KEY, FLARE_APP_ID, FLARE_INTERNAL_SERVER_URL } from "@/app/api/flare-server-config";
 import { connectApp } from "@zuzjs/flare-admin";
 
 export const flareAdmin = connectApp({
   serverUrl: FLARE_INTERNAL_SERVER_URL,
   appId:     FLARE_APP_ID,
-  adminKey:  process.env.FLARE_ADMIN_KEY!,
+  adminKey:  FLARE_ADMIN_KEY,
 });

@@ -1,31 +1,79 @@
 /**
- * Catch-all proxy: routes all FlareClient auth HTTP calls through Next.js
- * so CSRF is handled entirely server-side.
+ * Catch-all proxy: routes FlareClient HTTP calls through Next.js
+ * so CSRF is handled server-side.
  *
- * - Reads CSRF from the proxy cookie set by middleware (prefers) OR the
- *   x-flare-csrf header sent by FlareClient (in-memory token fallback).
- * - Injects both `Cookie: __flare_csrf_<appId>=<token>` AND
- *   `x-flare-csrf: <token>` into the upstream Flare request, satisfying
- *   Flare's double-submit cookie validation without the browser ever needing
- *   a Flare-domain cookie.
- * - For /auth/config responses: extracts CSRF from Flare's Set-Cookie and
- *   re-emits it as `x-flare-csrf` so FlareClient can capture the token in
- *   memory for subsequent requests.
- *
- * Static route /api/flare/csrf takes priority over this catch-all ✓
+ * Static routes (/api/flare/csrf, /api/flare/ticket) take priority over this catch-all.
  */
 
-import { FLARE_API_KEY, FLARE_APP_ID, FLARE_INTERNAL_SERVER_URL, FLARE_SERVER_URL } from "@/flare-config";
+import {
+    FLARE_APP_ID,
+    FLARE_INTERNAL_SERVER_URL,
+    FLARE_SERVER_API_KEY,
+} from "@/app/api/flare-server-config";
 import { extractCsrfFromRequest } from "@zuzjs/flare";
-import { NextRequest } from "next/server";
-import { getCurrentUser } from "../../auth";
+import { NextRequest, NextResponse } from "next/server";
+import { getCookies, getCurrentUser } from "../../auth";
 
 export const dynamic = "force-dynamic";
 
 // The HttpOnly cookie Flare sets on its own domain for double-submit validation.
 const FLARE_CSRF_COOKIE_NAME = `__flare_csrf_${FLARE_APP_ID}`;
 
+const ALLOWED_TOP_LEVEL_PREFIXES = new Set([
+    "auth",
+    "push",
+    "storage",
+    "functions",
+]);
+
 type Context = { params: Promise<{ path: string[] }> };
+
+function isAllowedUpstreamPath(segments: string[]): boolean {
+    if (segments.length === 0) return false;
+    for (const seg of segments) {
+        if (!seg || seg === "." || seg === ".." || seg.includes("/") || seg.includes("\\")) {
+            return false;
+        }
+    }
+    const [first, second, third, fourth] = segments;
+    if (ALLOWED_TOP_LEVEL_PREFIXES.has(first)) {
+        return true;
+    }
+    // Allow push notifications send endpoint for this app only.
+    if (
+        first === "system" &&
+        second === "apps" &&
+        third === FLARE_APP_ID &&
+        fourth === "notifications"
+    ) {
+        return true;
+    }
+    return false;
+}
+
+function filterFlareCookies(header: string, allowedNames: Set<string>): string {
+    if (!header) return "";
+    return header
+        .split(";")
+        .map((p) => p.trim())
+        .filter((p) => {
+            const eqIdx = p.indexOf("=");
+            if (eqIdx <= 0) return false;
+            const rawKey = p.slice(0, eqIdx).trim();
+            let decodedKey = rawKey;
+            try {
+                decodedKey = decodeURIComponent(rawKey);
+            } catch {
+                // Keep raw key when malformed.
+            }
+            return (
+                allowedNames.has(rawKey) ||
+                allowedNames.has(decodedKey) ||
+                decodedKey.startsWith("__flare_")
+            );
+        })
+        .join("; ");
+}
 
 function upsertCookie(header: string, name: string, value: string): string {
     const encodedName = encodeURIComponent(name);
@@ -47,13 +95,17 @@ function upsertCookie(header: string, name: string, value: string): string {
 async function handle(req: NextRequest, { params }: Context): Promise<Response> {
     const { path } = await params;
 
+    if (!isAllowedUpstreamPath(path)) {
+        return NextResponse.json({ error: "forbidden_path" }, { status: 403 });
+    }
+
     // Build the upstream Flare URL, forwarding all query params.
-    const flareUrl = new URL(`/${path.join("/")}`, FLARE_INTERNAL_SERVER_URL ?? FLARE_SERVER_URL);
+    const flareUrl = new URL(`/${path.join("/")}`, FLARE_INTERNAL_SERVER_URL);
     req.nextUrl.searchParams.forEach((value, key) => {
         flareUrl.searchParams.set(key, value);
     });
 
-    // CSRF: proxy cookie set by middleware is preferred; fell back to the
+    // CSRF: proxy cookie set by proxy.ts is preferred; fall back to the
     // x-flare-csrf header that FlareClient sends from its in-memory token.
     const csrfFromCookie = extractCsrfFromRequest(req, FLARE_APP_ID);
     const csrfFromHeader = req.headers.get("x-flare-csrf");
@@ -65,21 +117,27 @@ async function handle(req: NextRequest, { params }: Context): Promise<Response> 
     const contentType = req.headers.get("content-type");
     if (contentType) flareHeaders["content-type"] = contentType;
 
-    if (FLARE_API_KEY) flareHeaders["x-flare-api-key"] = FLARE_API_KEY;
+    if (FLARE_SERVER_API_KEY) flareHeaders["x-flare-api-key"] = FLARE_SERVER_API_KEY;
 
     const auth = req.headers.get("authorization");
     if (auth) flareHeaders["authorization"] = auth;
 
+    const cookieSettings = await getCookies(req);
+    const allowedCookieNames = new Set([
+        cookieSettings.accessTokenName,
+        cookieSettings.refreshTokenName,
+        cookieSettings.csrfTokenName,
+        FLARE_CSRF_COOKIE_NAME,
+    ]);
+
     const incomingCookieHeader = req.headers.get("cookie") ?? "";
-    if (incomingCookieHeader) {
-        // Forward browser cookies (sid/refresh/etc.) so auth endpoints like
-        // /auth/logout can invalidate the real server session.
-        flareHeaders["cookie"] = incomingCookieHeader;
+    const filteredCookies = filterFlareCookies(incomingCookieHeader, allowedCookieNames);
+    if (filteredCookies) {
+        flareHeaders["cookie"] = filteredCookies;
     }
 
     if (csrfToken) {
         // Satisfy Flare's double-submit CSRF check from the server side.
-        // The browser never needs to hold the Flare-domain cookie.
         flareHeaders["x-flare-csrf"] = csrfToken;
         flareHeaders["cookie"] = upsertCookie(
             flareHeaders["cookie"] ?? "",
@@ -93,19 +151,29 @@ async function handle(req: NextRequest, { params }: Context): Promise<Response> 
             ? await req.text().catch(() => undefined)
             : undefined;
 
-    if ( !flareHeaders.authorization && path[0] === "auth" ) {
-        const user = await getCurrentUser()
-        if ( user ){
-            flareHeaders["authorization"] = `Bearer ${user.session.accessToken}`
+    let refreshedCookies: string[] = [];
+    if (!flareHeaders.authorization && path[0] === "auth") {
+        const user = await getCurrentUser(req);
+        if (user) {
+            flareHeaders["authorization"] = `Bearer ${user.session.accessToken}`;
+            refreshedCookies = user.refreshed;
         }
     }
-    // console.log(`[Flare Proxy] ${req.method}`, path, csrfToken, flareHeaders)
 
-    const flareRes = await fetch(flareUrl.toString(), {
-        method: req.method,
-        headers: flareHeaders,
-        body,
-    });
+    let flareRes: Response;
+    try {
+        flareRes = await fetch(flareUrl.toString(), {
+            method: req.method,
+            headers: flareHeaders,
+            body,
+            cache: "no-store",
+        });
+    } catch {
+        return NextResponse.json(
+            { error: "upstream_unreachable", message: "Unable to reach Flare server" },
+            { status: 502 },
+        );
+    }
 
     const responseBody = await flareRes.text();
 
@@ -115,8 +183,12 @@ async function handle(req: NextRequest, { params }: Context): Promise<Response> 
         flareRes.headers.get("content-type") ?? "application/json",
     );
 
-    // Relay upstream Set-Cookie so browser session cookies are kept in sync
-    // (notably important for /auth/logout session invalidation).
+    // Relay rotated session cookies if getCurrentUser refreshed the session.
+    for (const sc of refreshedCookies) {
+        responseHeaders.append("set-cookie", sc);
+    }
+
+    // Relay upstream Set-Cookie so browser session cookies are kept in sync.
     const upstreamSetCookieValues: string[] =
         typeof (flareRes.headers as unknown as { getSetCookie?(): string[] }).getSetCookie ===
         "function"
@@ -132,9 +204,6 @@ async function handle(req: NextRequest, { params }: Context): Promise<Response> 
     if (xFlareCsrfFromFlare) {
         responseHeaders.set("x-flare-csrf", xFlareCsrfFromFlare);
     } else if (!csrfToken) {
-        // /auth/config returns the CSRF token only in a Set-Cookie header.
-        // Extract it and re-emit as x-flare-csrf so FlareClient captures it
-        // in memory without needing document.cookie access.
         for (const sc of upstreamSetCookieValues) {
             const pair = sc.split(";")[0]?.trim() ?? "";
             const eqIdx = pair.indexOf("=");

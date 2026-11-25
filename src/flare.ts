@@ -3,17 +3,30 @@ import { User } from "@/types";
 import { connectApp } from "@zuzjs/flare";
 
 export enum Collections {
-    Users = "users"
+    Users = "users",
 }
 
-export const buildUser = (u: any) : User => ({
+type RawFlareUser = {
+    uid?: string | null;
+    email?: string;
+    emailVerified?: boolean;
+    authMeta?: {
+        additionalParams?: {
+            name?: string;
+            picture?: string;
+        };
+    };
+};
+
+export const buildUser = (u: RawFlareUser): User => ({
     loading: false,
-    id: u.uid,
-    name: u.authMeta?.additionalParams?.name ?? `#${u.uid}`,
+    id: u.uid ?? null,
+    uid: u.uid ?? null,
+    name: u.authMeta?.additionalParams?.name ?? (u.uid ? `#${u.uid}` : undefined),
     picture: u.authMeta?.additionalParams?.picture,
     email: u.email,
     emailVerified: u.emailVerified,
-})
+});
 
 export const flare = connectApp({
     appId: FLARE_APP_ID,
@@ -24,8 +37,8 @@ export const flare = connectApp({
     pushNotifications: true,
     dataMapper: {
         [Collections.Users]: buildUser,
-    }
-})
+    },
+});
 
 export const {
     signInWithEmailAndPassword,
@@ -44,9 +57,5 @@ export const {
     onAuthStateChanged,
     onConnectionStateChange,
     collection,
-    doc
+    doc,
 } = flare;
-
-export let currentUser = flare.getCurrentUser();
-
-flare.onAuthStateChanged(user => currentUser = user ?? undefined)

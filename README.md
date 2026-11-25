@@ -6,10 +6,10 @@ This app lives inside the `@zuz-js` monorepo and consumes workspace packages dir
 
 ## Stack
 
-- **Next.js** (custom webpack build via `zuz.js`)
+- **Next.js 16** (App Router with `src/proxy.ts` SSR session & CSRF protection)
 - **@zuzjs/ui** — component library
 - **@zuzjs/flare** — realtime client (WebSocket/Flare protocol)
-- **@zuzjs/flare-admin** — admin utilities for Flare
+- **@zuzjs/flare-admin** — server-side admin utilities for Flare
 - **@zuzjs/store** — global state management
 - **@zuzjs/hooks** — shared React hooks
 - **@zuzjs/core** — shared utilities and types
@@ -23,42 +23,46 @@ Install dependencies from the monorepo root:
 pnpm install
 ```
 
-Then start the dev server for this app:
+Copy `.env.example` to `.env.local` and fill in your Flare credentials, then start the dev server:
 
 ```bash
 pnpm dev
 ```
 
-This runs three processes concurrently:
+This runs two processes concurrently:
 - `zuzjs watch` — watches and rebuilds `@zuzjs/ui` component styles
-- `node zuz.js mode=dev` — Zuz asset pipeline in dev mode
-- `next dev -p 3000 --webpack` — Next.js dev server on port 3000
+- `next dev -p 3000 --webpack` — Next.js dev server on port 3000 (outputs to `.next.dev`)
 
 ## Environment
 
-Copy `.env` and fill in your values:
+Copy `.env.example` to `.env.local` and configure:
 
-| Variable | Description |
-|---|---|
-| `FLARE_INTERNAL_USER_TOKEN` | Server-side token for internal Flare API calls |
-| `NEXT_PUBLIC_APP_ORIGIN` | Public origin URL (falls back to `VERCEL_URL` or config) |
-
-The Flare connection is configured in `src/flare-config.ts`. Update `FLARE_APP_ID`, `FLARE_API_KEY`, and `FLARE_SERVER_URL` to point at your Flare instance.
+| Variable | Scope | Description |
+|---|---|---|
+| `NEXT_PUBLIC_APP_ORIGIN` | Public | Public origin URL (falls back to `VERCEL_URL` or `APP_URL` in `src/config.ts`) |
+| `NEXT_PUBLIC_FLARE_APP_ID` | Public | Flare application ID |
+| `NEXT_PUBLIC_FLARE_API_KEY` | Public | Flare client API key |
+| `NEXT_PUBLIC_FLARE_SERVER_URL` | Public | Public Flare server endpoint |
+| `FLARE_INTERNAL_SERVER_URL` | Server | Internal Flare server endpoint (defaults to `NEXT_PUBLIC_FLARE_SERVER_URL`) |
+| `FLARE_ADMIN_KEY` | Server | Admin key used by `@zuzjs/flare-admin` to issue WebSocket tickets |
+| `FLARE_INTERNAL_USER_TOKEN` | Server | Optional internal token for server-side Flare calls |
 
 ## Project Structure
 
 ```
 src/
   app/
-    (authenticated)/   # Routes requiring auth
-    (guest)/           # Public routes
-    api/               # Next.js route handlers (auth, flare proxy)
+    (auth)/            # Routes requiring authentication (e.g. /hub)
+    (guest)/           # Public & auth-flow routes (/, /u/signin, /u/signup, /u/verify, /u/recover)
+    api/               # Next.js route handlers (auth helpers, flare proxy, CSRF, tickets)
     css/               # Global SCSS theme files
+    providers/         # Theme and session providers
   config.ts            # App-level config (URLs, constants)
-  flare-config.ts      # Flare connection config
+  flare-config.ts      # Client-safe Flare config
   flare.ts             # Flare client initialization
-  store.ts             # Global store setup
-  routes.ts            # Typed route definitions
+  proxy.ts             # Next.js 16 proxy for SSR CSRF bootstrap & route protection
+  store.ts             # Global store definitions
+  routes.ts            # Private/public/shared route definitions
   types.ts             # Shared TypeScript types
 ```
 
@@ -66,9 +70,10 @@ src/
 
 ```bash
 pnpm build
+pnpm start
 ```
 
-Runs the Zuz production asset pipeline then `next build`.
+Production builds output to `.next.build` (configurable via `NEXT_DIST_DIR`).
 
 ## Linting
 

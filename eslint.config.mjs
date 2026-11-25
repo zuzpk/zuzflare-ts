@@ -7,11 +7,14 @@ const eslintConfig = defineConfig([
   ...nextTs,
   // Override default ignores of eslint-config-next.
   globalIgnores([
-    // Default ignores of eslint-config-next:
     ".next/**",
+    ".next.dev/**",
+    ".next.build/**",
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "husky-pre.js",
+    "husky-post.js",
   ]),
 ]);
 

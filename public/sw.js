@@ -17,17 +17,25 @@ self.addEventListener('message', (event) => {
 });
 
 // ---------------------------------------------------------------
-// 2. Push → show notification + try to play sound in open tab
+// 2. Push -> show notification + try to play sound in open tab
 // ---------------------------------------------------------------
 self.addEventListener('push', (event) => {
-  const payload = event.data?.json() || {};
+  let payload = {};
+  if (event.data) {
+    try {
+      payload = event.data.json() || {};
+    } catch {
+      payload = { body: event.data.text() };
+    }
+  }
 
   const title = payload.title || 'New Message';
-  const body   = payload.body  || 'You have a new notification';
-  const url    = payload.url   || '/';
-  const tag    = payload.tag   || `push-${Date.now()}`;
-  const silent    = payload.silent || false;
-  const requireInteraction    = payload.requireInteraction || false;
+  const body = payload.body || 'You have a new notification';
+  const url = payload.url || '/';
+  const tag = payload.tag || `push-${Date.now()}`;
+  const silent = Boolean(payload.silent);
+  const requireInteraction = Boolean(payload.requireInteraction);
+  const soundUrl = payload.soundUrl || '/sounds/notification.wav';
 
   const notificationOptions = {
     body,
@@ -37,26 +45,22 @@ self.addEventListener('push', (event) => {
     data: { url },
     requireInteraction,
     silent,
-    sound: '/sounds/notification.mp3', // same-origin MP3
   };
 
   event.waitUntil(
     (async () => {
-      // 1. Show notification (always)
       await self.registration.showNotification(title, notificationOptions);
 
-      // 2. Look for open windows
       const windows = await self.clients.matchAll({
         type: 'window',
         includeUncontrolled: true,
       });
 
-      if (windows.length > 0) {
-        // tell every open tab to play the sound
+      if (!silent && windows.length > 0) {
         windows.forEach((client) => {
           client.postMessage({
             type: 'PUSH_NOTIFICATION',
-            soundUrl: '/sounds/notification.mp3',
+            soundUrl,
           });
         });
       }
@@ -65,24 +69,24 @@ self.addEventListener('push', (event) => {
 });
 
 // ---------------------------------------------------------------
-// 3. Notification click → focus or open the URL
+// 3. Notification click -> focus or open the URL
 // ---------------------------------------------------------------
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  const url = event.notification.data?.url || '/';
+  const rawUrl = event.notification.data?.url || '/';
+  const targetUrl = new URL(rawUrl, self.location.origin).href;
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
       .then((clientList) => {
-        // focus existing tab
         for (const client of clientList) {
-          if (client.url === url && 'focus' in client) {
+          if (client.url === targetUrl && 'focus' in client) {
             return client.focus();
           }
         }
-        // otherwise open a new one
-        return self.clients.openWindow?.(url);
+        return self.clients.openWindow?.(targetUrl);
       })
   );
 });

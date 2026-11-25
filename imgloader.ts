@@ -1,5 +1,9 @@
-const imgLoader = ({src, width, quality} : { src: string, width: number, quality: number }) => {
-    return src.indexOf(`wh:`) > -1 ? src : `${src}/wh:${width}/q:${quality || 75}`
-}
+const imgLoader = ({ src, width, quality }: { src: string; width: number; quality?: number }) => {
+    // Serve local public assets and pre-sized CDN URLs as-is.
+    if (src.startsWith("/") || src.includes("wh:")) {
+        return src;
+    }
+    return `${src}/wh:${width}/q:${quality || 75}`;
+};
 
-export default imgLoader
+export default imgLoader;

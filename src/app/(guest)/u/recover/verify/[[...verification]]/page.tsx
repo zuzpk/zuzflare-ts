@@ -6,7 +6,7 @@ import { FlareErrors } from '@zuzjs/flare';
 import { Box, Button, Cover, css, Fieldset, Flex, Form, FORMVALIDATION, Group, Password, PinInput, Text, useSnack, Variant } from '@zuzjs/ui';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 
 const safeDecode = (value?: string): string => {
     if (!value) return '';
@@ -17,7 +17,7 @@ const safeDecode = (value?: string): string => {
     }
 };
 
-const RecoverVerify: React.FC = () => {
+const RecoverVerifyContent: React.FC = () => {
     const router = useRouter();
     const params = useParams();
     const segments = Array.isArray(params.verification) ? params.verification : [];
@@ -170,5 +170,11 @@ const RecoverVerify: React.FC = () => {
         </Group>
     );
 };
+
+const RecoverVerify: React.FC = () => (
+    <Suspense fallback={null}>
+        <RecoverVerifyContent />
+    </Suspense>
+);
 
 export default RecoverVerify;

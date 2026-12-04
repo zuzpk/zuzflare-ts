@@ -14,8 +14,6 @@ import { extractCsrfFromRequest } from "@zuzjs/flare";
 import { NextRequest, NextResponse } from "next/server";
 import { getCookies, getCurrentUser } from "../../auth";
 
-export const dynamic = "force-dynamic";
-
 // The HttpOnly cookie Flare sets on its own domain for double-submit validation.
 const FLARE_CSRF_COOKIE_NAME = `__flare_csrf_${FLARE_APP_ID}`;
 

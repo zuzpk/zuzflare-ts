@@ -11,8 +11,6 @@ import { requireUser } from "@/app/api/auth";
 import { flareAdmin } from "@/app/api/flareadmin";
 import { NextRequest, NextResponse } from "next/server";
 
-export const dynamic = "force-dynamic";
-
 export async function GET(req: NextRequest) {
     const oauth = await requireUser(req);
     if (!oauth.hasSession) {

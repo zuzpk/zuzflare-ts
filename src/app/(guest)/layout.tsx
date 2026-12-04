@@ -1,10 +1,21 @@
+import { Suspense } from "react";
 import { fetchAuthConfig } from "../api/auth";
-import Wrapper from "./wrapper";
+import Wrapper, { AuthConfigSync } from "./wrapper";
 
-const RootLayout = async ({ children, }: Readonly<{ children: React.ReactNode; }>) => {
-
-  return <Wrapper 
-    authConfig={await fetchAuthConfig()}>{children}</Wrapper>
+async function GuestAuthConfig() {
+  const authConfig = await fetchAuthConfig();
+  return <AuthConfigSync authConfig={authConfig} />;
 }
 
-export default RootLayout
+const RootLayout = ({ children }: Readonly<{ children: React.ReactNode }>) => {
+  return (
+    <Wrapper>
+      <Suspense fallback={null}>
+        <GuestAuthConfig />
+      </Suspense>
+      {children}
+    </Wrapper>
+  );
+};
+
+export default RootLayout;

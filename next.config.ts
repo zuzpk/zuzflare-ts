@@ -1,54 +1,62 @@
 import type { NextConfig } from "next";
-import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
-
-export default function nextConfig(phase: string): NextConfig {
-  return {
+import path from "path";
+const nextConfig: NextConfig = {
+    cacheComponents: true,
+    partialPrefetching: true,
     reactCompiler: true,
-    async rewrites() {
-      return [
+    async rewrites(){
+        return [
         { source: "/@/:method*/:action*", destination: "/api/:method*/:action*" },
-        { source: "/@/:method*", destination: "/api/:method*" },
-      ];
+        { source: "/@/:method*", destination: "/api/:method*" }
+        ]
     },
     typedRoutes: false,
-    distDir:
-      process.env.NEXT_DIST_DIR ||
-      (phase === PHASE_DEVELOPMENT_SERVER ? ".next.dev" : ".next.build"),
+    distDir: ".next.dev",
     cleanDistDir: true,
     poweredByHeader: false,
     images: {
-      loader: "custom",
-      loaderFile: "./imgloader.ts",
-      remotePatterns: [
-        {
-          protocol: "https",
-          hostname: "*",
-        },
-      ],
+        loader: 'custom',
+        loaderFile: './imgloader.ts',
+        remotePatterns: [
+            {
+                protocol: "https",
+                hostname: "*"
+            }
+        ]
     },
     sassOptions: {
-      silenceDeprecations: ["legacy-js-api"],
+        silenceDeprecations: ['legacy-js-api'],
     },
     compiler: {
-      removeConsole:
-        process.env.NODE_ENV === "production" ? { exclude: ["error"] } : false,
-      reactRemoveProperties: true,
+        removeConsole: process.env.NODE_ENV === 'production' ? { exclude: ['error'] } : false,
+        reactRemoveProperties: true,
     },
+
+    // Experimental TypeScript features
     experimental: {
-      serverActions: {
-        bodySizeLimit: "1mb",
-      },
+        
+        // Enable server actions
+        serverActions: {
+        bodySizeLimit: '1mb',
+        },
+
+        // optimizePackageImports: ["@zuzjs/ui"]
+
     },
+
+    // Performance and build optimizations
     productionBrowserSourceMaps: false,
-    reactStrictMode: true,
-    webpack: (config) => {
-      config.resolve.fallback = {
-        ...config.resolve.fallback,
-        fs: false,
-        path: false,
-        url: false,
-      };
-      return config;
+    reactStrictMode: false,
+    allowedDevOrigins: ['*'],
+    turbopack: {
+        resolveAlias: {
+            fs: { browser: false },
+            'fs/promises': { browser: false },
+            path: { browser: false },
+            url: { browser: false },
+        },
     },
-  };
-}
+
+};
+
+export default nextConfig;

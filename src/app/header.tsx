@@ -76,7 +76,7 @@ const Header = () => {
     }, [userDispatch]);
 
     return (
-        <Box as={[`header flex aic p:40,25 rel zIndex:99 &ph(p:20) h:70`]}>
+        <Box as={[`header flex aic p:40,25 rel zIndex:99 @ph(p:20) h:70`]}>
             <Box as={`logo flex aic flex:1`}>
                 <Link href={`/`} className={css(`tdn`)}>
                     <Flex aic as={`app-logo rel -fx`} gap={10}>

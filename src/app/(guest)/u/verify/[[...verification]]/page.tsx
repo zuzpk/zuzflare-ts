@@ -5,7 +5,7 @@ import { _, dynamic } from "@zuzjs/core";
 import { FlareErrors } from '@zuzjs/flare';
 import { Box, Button, Cover, Form, Group, PinInput, Text, useSnack, useToast } from '@zuzjs/ui';
 import { useParams, useRouter } from 'next/navigation';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 const safeDecode = (value?: string): string => {
     if (!value) return '';
@@ -16,7 +16,7 @@ const safeDecode = (value?: string): string => {
     }
 };
 
-const Verify: React.FC = () => {
+const VerifyContent: React.FC = () => {
     const router = useRouter();
     const params = useParams();
     const segments = Array.isArray(params.verification) ? params.verification : [];
@@ -203,5 +203,11 @@ const Verify: React.FC = () => {
         </Group>
     );
 };
+
+const Verify: React.FC = () => (
+    <Suspense fallback={null}>
+        <VerifyContent />
+    </Suspense>
+);
 
 export default Verify;

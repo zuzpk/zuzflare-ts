@@ -1,6 +1,7 @@
 import "@/app/css/app.scss";
 import { APP_DESCRIPTION, APP_NAME, APP_TAGLINE, APP_VERSION } from "@/config";
 import type { Metadata } from "next";
+import ZuzStyleRegistry from "./providers/zuz-style-registry";
 import RootWrapper from "./wrapper";
 
 export const metadata: Metadata = {
@@ -23,7 +24,9 @@ export default function RootLayout({
                 />
             </head>
             <body>
-                <RootWrapper>{children}</RootWrapper>
+                <ZuzStyleRegistry>
+                    <RootWrapper>{children}</RootWrapper>
+                </ZuzStyleRegistry>
             </body>
         </html>
     );

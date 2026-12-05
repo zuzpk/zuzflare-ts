@@ -1,6 +1,6 @@
 {
   "name": "zuzflare-ts",
-  "version": "1.1.24",
+  "version": "1.1.25",
   "private": true,
   "scripts": {
     "dev": "concurrently -n \"ZUZJS-UI,ZAPP\" -c \"blue,green\" \"zuzjs watch\" \"node zuz.js mode=dev dir=.next.dev\" \"next dev -p 3000\"",
@@ -16,7 +16,7 @@
     "@zuzjs/hooks": "^0.1.36",
     "@zuzjs/logger": "^0.1.9",
     "@zuzjs/store": "^0.1.8",
-    "@zuzjs/ui": "^1.1.46",
+    "@zuzjs/ui": "^1.1.47",
     "next": "16.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

@@ -14,3 +14,5 @@ export const AUTH_USER_HEADER : string = `x-auth-user`
 export const ADMIN_EMAIL = `hello@zuz.com.pk`;
 
 export const REDIRECT_AFTER_OAUTH = `/hub`;
+
+export const ZUZICONS_ID = `w5AAX8JBpFVEG1HPOq`

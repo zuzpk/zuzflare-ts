@@ -11,6 +11,13 @@ import { NextRequest, NextResponse } from "next/server";
 
 type CookieSourceRequest = Pick<NextRequest, "headers"> & { url?: string };
 type UserSession = { session: FlareAuthSession; refreshed: string[] } | null;
+type AuthOptions = { allowRefresh?: boolean };
+
+// Deduplicate concurrent server-side refresh calls sharing the same refresh token
+// so parallel requests (e.g. page + API + prefetch) never trigger Flare token-reuse revocation.
+const inFlightRefreshes = new Map<string, Promise<FlareAuthSession | null>>();
+const recentRefreshes = new Map<string, { session: FlareAuthSession; expiresAt: number }>();
+const REFRESH_CACHE_TTL_MS = 5_000;
 
 type VerifiedMe = {
   uid: string;
@@ -141,70 +148,113 @@ async function verifyAccessTokenServer(accessToken: string): Promise<VerifiedMe 
   };
 }
 
-async function refreshAuthSessionServer(refreshToken: string): Promise<FlareAuthSession | null> {
+async function refreshAuthSessionServer(
+  refreshToken: string,
+  bfp?: string | null
+): Promise<FlareAuthSession | null> {
+  const now = Date.now();
+  const cached = recentRefreshes.get(refreshToken);
+  if (cached && cached.expiresAt > now) {
+    return cached.session;
+  }
+  if (cached) {
+    recentRefreshes.delete(refreshToken);
+  }
+
+  const existing = inFlightRefreshes.get(refreshToken);
+  if (existing) {
+    return existing;
+  }
+
   // Keep server auth refresh request-scoped. Calling the shared browser/client
   // singleton here can retain auth state in process memory across requests.
-  const url = new URL("/auth/refresh", FLARE_INTERNAL_SERVER_URL);
-  url.searchParams.set("appId", FLARE_APP_ID);
-  if (FLARE_SERVER_API_KEY) {
-    url.searchParams.set("apiKey", FLARE_SERVER_API_KEY);
-  }
+  const task = (async (): Promise<FlareAuthSession | null> => {
+    const url = new URL("/auth/refresh", FLARE_INTERNAL_SERVER_URL);
+    url.searchParams.set("appId", FLARE_APP_ID);
+    if (FLARE_SERVER_API_KEY) {
+      url.searchParams.set("apiKey", FLARE_SERVER_API_KEY);
+    }
 
-  let res: Response;
-  try {
-    res = await fetch(url.toString(), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(FLARE_SERVER_API_KEY ? { "x-flare-api-key": FLARE_SERVER_API_KEY } : {}),
-      },
-      body: JSON.stringify({
-        appId: FLARE_APP_ID,
-        refresh_token: refreshToken,
-      }),
-      cache: "no-store",
+    let res: Response;
+    try {
+      res = await fetch(url.toString(), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(FLARE_SERVER_API_KEY ? { "x-flare-api-key": FLARE_SERVER_API_KEY } : {}),
+        },
+        body: JSON.stringify({
+          appId: FLARE_APP_ID,
+          refresh_token: refreshToken,
+          ...(bfp ? { bfp } : {}),
+        }),
+        cache: "no-store",
+      });
+    } catch {
+      return null;
+    }
+
+    if (!res.ok) {
+      return null;
+    }
+
+    const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const accessToken = typeof payload?.access_token === "string" ? payload.access_token : null;
+    if (!accessToken) {
+      return null;
+    }
+
+    const decoded = decodeJwtPayload(accessToken) || {};
+    const uid =
+      (typeof decoded.uid === "string" && decoded.uid && decoded.uid !== "-" && decoded.uid) ||
+      (typeof decoded.sub === "string" && decoded.sub && decoded.sub !== "-" && decoded.sub) ||
+      null;
+
+    if (!uid) {
+      return null;
+    }
+
+    const session = {
+      uid,
+      accessToken,
+      refreshToken: (typeof payload?.refresh_token === "string" && payload.refresh_token) || refreshToken,
+      provider: typeof decoded.provider === "string" ? decoded.provider : undefined,
+      email: typeof decoded.email === "string" ? decoded.email : null,
+      emailVerified: typeof decoded.emailVerified === "boolean" ? decoded.emailVerified : undefined,
+    } as FlareAuthSession;
+
+    recentRefreshes.set(refreshToken, {
+      session,
+      expiresAt: Date.now() + REFRESH_CACHE_TTL_MS,
     });
-  } catch {
-    return null;
+
+    if (recentRefreshes.size > 100) {
+      const cutoff = Date.now();
+      for (const [k, v] of recentRefreshes.entries()) {
+        if (v.expiresAt <= cutoff) recentRefreshes.delete(k);
+      }
+    }
+
+    return session;
+  })();
+
+  inFlightRefreshes.set(refreshToken, task);
+  try {
+    return await task;
+  } finally {
+    inFlightRefreshes.delete(refreshToken);
   }
-
-  if (!res.ok) {
-    return null;
-  }
-
-  const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-  const accessToken = typeof payload?.access_token === "string" ? payload.access_token : null;
-  if (!accessToken) {
-    return null;
-  }
-
-  const decoded = decodeJwtPayload(accessToken) || {};
-  const uid =
-    (typeof decoded.uid === "string" && decoded.uid && decoded.uid !== "-" && decoded.uid) ||
-    (typeof decoded.sub === "string" && decoded.sub && decoded.sub !== "-" && decoded.sub) ||
-    null;
-
-  if (!uid) {
-    return null;
-  }
-
-  return {
-    uid,
-    accessToken,
-    refreshToken: (typeof payload?.refresh_token === "string" && payload.refresh_token) || refreshToken,
-    provider: typeof decoded.provider === "string" ? decoded.provider : undefined,
-    email: typeof decoded.email === "string" ? decoded.email : null,
-    emailVerified: typeof decoded.emailVerified === "boolean" ? decoded.emailVerified : undefined,
-  } as FlareAuthSession;
 }
 
 export async function getCookies(request?: CookieSourceRequest): Promise<{
   accessToken: string | null;
   refreshToken: string | null;
   csrfToken: string | null;
+  bfp: string | null;
   accessTokenName: string;
   refreshTokenName: string;
   csrfTokenName: string;
+  bfpCookieName: string;
 }> {
   const reqCookies = request
     ? parseCookieHeader(request.headers.get("cookie") ?? "")
@@ -212,9 +262,10 @@ export async function getCookies(request?: CookieSourceRequest): Promise<{
   const cooko = request ? null : await cookies();
   const confValue = reqCookies ? reqCookies[SESS_NAME] : cooko?.get(SESS_NAME)?.value;
 
-  let accessTokenName = `__flare_access_${FLARE_APP_ID}`;
-  let refreshTokenName = `__flare_refresh_${FLARE_APP_ID}`;
+  let accessTokenName = `__flare_at_${FLARE_APP_ID}`;
+  let refreshTokenName = `__flare_rt_${FLARE_APP_ID}`;
   let csrfTokenName = `__flare_csrf_${FLARE_APP_ID}`;
+  const bfpCookieName = `__flare_bfp_${FLARE_APP_ID}`;
 
   if (confValue) {
     try {
@@ -233,18 +284,27 @@ export async function getCookies(request?: CookieSourceRequest): Promise<{
     }
   }
 
+  const readCookie = (name: string): string | null =>
+    reqCookies ? (reqCookies[name] ?? null) : (cooko?.get(name)?.value || null);
+
   return {
-    accessToken: reqCookies ? reqCookies[accessTokenName] ?? null : cooko?.get(accessTokenName)?.value || null,
-    refreshToken: reqCookies ? reqCookies[refreshTokenName] ?? null : cooko?.get(refreshTokenName)?.value || null,
-    csrfToken: reqCookies ? reqCookies[csrfTokenName] ?? null : cooko?.get(csrfTokenName)?.value || null,
+    accessToken: readCookie(accessTokenName) ?? readCookie(`__flare_access_${FLARE_APP_ID}`),
+    refreshToken: readCookie(refreshTokenName) ?? readCookie(`__flare_refresh_${FLARE_APP_ID}`),
+    csrfToken: readCookie(csrfTokenName),
+    bfp: readCookie(bfpCookieName),
     accessTokenName,
     refreshTokenName,
     csrfTokenName,
+    bfpCookieName,
   };
 }
 
-export async function getCurrentUser(request?: CookieSourceRequest): Promise<UserSession> {
+export async function getCurrentUser(
+  request?: CookieSourceRequest,
+  options?: AuthOptions
+): Promise<UserSession> {
   const cooko = await getCookies(request);
+  const allowRefresh = options?.allowRefresh !== false;
 
   if (!cooko.refreshToken) {
     return null;
@@ -274,8 +334,12 @@ export async function getCurrentUser(request?: CookieSourceRequest): Promise<Use
     }
   }
 
+  if (!allowRefresh) {
+    return null;
+  }
+
   // Missing, expired, or rejected access token — attempt server-side refresh.
-  const refreshed = await refreshAuthSessionServer(cooko.refreshToken);
+  const refreshed = await refreshAuthSessionServer(cooko.refreshToken, cooko.bfp);
   if (refreshed?.uid && refreshed?.accessToken) {
     return {
       session: refreshed,
@@ -288,9 +352,10 @@ export async function getCurrentUser(request?: CookieSourceRequest): Promise<Use
 }
 
 export async function requireUser(
-  request?: CookieSourceRequest
+  request?: CookieSourceRequest,
+  options?: AuthOptions
 ): Promise<{ hasSession: true; user: NonNullable<UserSession> } | { hasSession: false; response: NextResponse }> {
-  const user = await getCurrentUser(request);
+  const user = await getCurrentUser(request, options);
 
   if (!user?.session.uid || !user?.session.accessToken) {
     return {

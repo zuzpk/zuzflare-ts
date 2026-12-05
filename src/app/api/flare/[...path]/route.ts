@@ -16,12 +16,23 @@ import { getCookies, getCurrentUser } from "../../auth";
 
 // The HttpOnly cookie Flare sets on its own domain for double-submit validation.
 const FLARE_CSRF_COOKIE_NAME = `__flare_csrf_${FLARE_APP_ID}`;
+const FLARE_BFP_COOKIE_NAME = `__flare_bfp_${FLARE_APP_ID}`;
 
 const ALLOWED_TOP_LEVEL_PREFIXES = new Set([
     "auth",
     "push",
+    "notify",
     "storage",
     "functions",
+]);
+
+const AUTH_ENDPOINTS_REQUIRING_BEARER = new Set([
+    "me",
+    "ticket",
+    "logout",
+    "profile",
+    "sessions",
+    "password",
 ]);
 
 type Context = { params: Promise<{ path: string[] }> };
@@ -120,6 +131,11 @@ async function handle(req: NextRequest, { params }: Context): Promise<Response> 
     const auth = req.headers.get("authorization");
     if (auth) flareHeaders["authorization"] = auth;
 
+    for (const ipHeader of ["cf-connecting-ip", "true-client-ip", "x-real-ip", "x-forwarded-for"]) {
+        const val = req.headers.get(ipHeader);
+        if (val) flareHeaders[ipHeader] = val;
+    }
+
     const cookieSettings = await getCookies(req);
     const allowedCookieNames = new Set([
         cookieSettings.accessTokenName,
@@ -149,8 +165,26 @@ async function handle(req: NextRequest, { params }: Context): Promise<Response> 
             ? await req.text().catch(() => undefined)
             : undefined;
 
+    let requestBfp: string | null = null;
+    if (path[0] === "auth" && body && contentType?.includes("application/json")) {
+        try {
+            const parsedBody = JSON.parse(body) as Record<string, unknown>;
+            if (typeof parsedBody?.bfp === "string") {
+                const trimmed = parsedBody.bfp.trim();
+                if (trimmed.length > 0 && trimmed.length <= 128) {
+                    requestBfp = trimmed;
+                }
+            }
+        } catch {
+            // Ignore non-JSON bodies.
+        }
+    }
+
     let refreshedCookies: string[] = [];
-    if (!flareHeaders.authorization && path[0] === "auth") {
+    const needsBearer =
+        (path[0] === "auth" && Boolean(path[1]) && AUTH_ENDPOINTS_REQUIRING_BEARER.has(path[1])) ||
+        (path[0] === "notify" && path[1] === "token");
+    if (!flareHeaders.authorization && needsBearer) {
         const user = await getCurrentUser(req);
         if (user) {
             flareHeaders["authorization"] = `Bearer ${user.session.accessToken}`;
@@ -195,6 +229,25 @@ async function handle(req: NextRequest, { params }: Context): Promise<Response> 
 
     for (const setCookieValue of upstreamSetCookieValues) {
         responseHeaders.append("set-cookie", setCookieValue);
+    }
+
+    const isSecure =
+        req.nextUrl.protocol === "https:" &&
+        req.nextUrl.hostname !== "localhost" &&
+        req.nextUrl.hostname !== "127.0.0.1" &&
+        req.nextUrl.hostname !== "[::1]";
+    const secureAttr = isSecure ? "; Secure" : "";
+
+    if (path[0] === "auth" && path[1] === "logout") {
+        responseHeaders.append(
+            "set-cookie",
+            `${FLARE_BFP_COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`,
+        );
+    } else if (path[0] === "auth" && flareRes.ok && requestBfp) {
+        responseHeaders.append(
+            "set-cookie",
+            `${FLARE_BFP_COOKIE_NAME}=${encodeURIComponent(requestBfp)}; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax${secureAttr}`,
+        );
     }
 
     // Always forward x-flare-csrf when Flare includes it in the response.

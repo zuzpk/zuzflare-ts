@@ -20,6 +20,13 @@ export const getBaseOrigin = (req: NextRequest) => {
         : req.nextUrl.origin;
 };
 
+const isPrefetchRequest = (req: NextRequest): boolean => {
+    if (req.headers.get('next-router-prefetch')) return true;
+    if (req.headers.get('next-router-segment-prefetch')) return true;
+    const purpose = (req.headers.get('purpose') ?? req.headers.get('sec-purpose') ?? '').toLowerCase();
+    return purpose.includes('prefetch');
+};
+
 /**
  * Next.js Proxy – SSR CSRF Protection & Session Verification
  */
@@ -27,6 +34,13 @@ export async function proxy(req: NextRequest) {
     const pathname = req.nextUrl.pathname;
     const { isPrivate, isPublic, isShared } = withRoutes(pathname);
     const isSecure = req.nextUrl.protocol === 'https:';
+    const isPrefetch = isPrefetchRequest(req);
+
+    // Clone incoming headers and strip any client-spoofed internal headers upfront.
+    const requestHeaders = new Headers(req.headers);
+    requestHeaders.delete(AUTH_USER_HEADER);
+    requestHeaders.delete('x-flare-auth-config');
+    requestHeaders.delete('x-flare-csrf');
 
     const existingCsrf = extractCsrfFromRequest(req, FLARE_APP_ID);
     let csrf = existingCsrf;
@@ -34,7 +48,7 @@ export async function proxy(req: NextRequest) {
     let authConfig: AuthConfigResponse | undefined = undefined;
 
     // Bootstrap SSR CSRF cookie in-band to avoid redirect loops.
-    if (!csrf) {
+    if (!csrf && !isPrefetch) {
         const bootstrapUrl = new URL('/api/flare/csrf', getBaseOrigin(req));
 
         const bootstrap = await fetch(bootstrapUrl.toString(), {
@@ -54,10 +68,19 @@ export async function proxy(req: NextRequest) {
         }
     }
 
-    const oauth = await requireUser(req);
+    // Never rotate refresh tokens or clear cookies during background Next.js prefetches.
+    const oauth = await requireUser(req, { allowRefresh: !isPrefetch });
 
     // If session is invalid on a private route, redirect to login and clear stale auth cookies.
     if (!oauth.hasSession && isPrivate) {
+        if (isPrefetch) {
+            return NextResponse.next({
+                request: {
+                    headers: requestHeaders,
+                },
+            });
+        }
+
         const nextPath = `${pathname}${req.nextUrl.search}`;
         const loginUrl = new URL('/u/signin', req.url);
         loginUrl.searchParams.set('_nxt', nextPath);
@@ -68,15 +91,10 @@ export async function proxy(req: NextRequest) {
         response.headers.append('set-cookie', `${cookieSettings.accessTokenName}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`);
         response.headers.append('set-cookie', `${cookieSettings.refreshTokenName}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`);
         response.headers.append('set-cookie', `${cookieSettings.csrfTokenName}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`);
+        response.headers.append('set-cookie', `${cookieSettings.bfpCookieName}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`);
         response.headers.append('set-cookie', `${SESS_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`);
         return response;
     }
-
-    // Clone incoming headers and strip any client-spoofed internal headers.
-    const requestHeaders = new Headers(req.headers);
-    requestHeaders.delete(AUTH_USER_HEADER);
-    requestHeaders.delete('x-flare-auth-config');
-    requestHeaders.delete('x-flare-csrf');
 
     if (csrf) {
         requestHeaders.set('x-flare-csrf', csrf);
@@ -87,6 +105,7 @@ export async function proxy(req: NextRequest) {
     }
 
     const shouldRedirectToApp =
+        !isPrefetch &&
         oauth.hasSession &&
         (pathname === '/' || (isPublic && !isShared));
 
@@ -96,10 +115,14 @@ export async function proxy(req: NextRequest) {
         response = NextResponse.redirect(new URL(`${REDIRECT_AFTER_OAUTH}?_=${Date.now()}`, req.url));
     } else {
         if (oauth.hasSession) {
-            const socketTicket = await flareAdmin
-                .auth()
-                .getTicket(oauth.user.session.uid, { tag: 'wss' })
-                .catch(() => null);
+            // Do not mint one-time WebSocket tickets on prefetch requests so stale/cached
+            // prefetched RSC payloads never hand out expired tickets.
+            const socketTicket = isPrefetch
+                ? null
+                : await flareAdmin
+                      .auth()
+                      .getTicket(oauth.user.session.uid, { tag: 'wss' })
+                      .catch(() => null);
 
             requestHeaders.set(
                 AUTH_USER_HEADER,

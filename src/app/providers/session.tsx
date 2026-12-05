@@ -1,5 +1,5 @@
 "use client";
-import { onAuthStateChanged } from "@/flare";
+import { flare, onAuthStateChanged } from "@/flare";
 import { AppStore, Store } from "@/store";
 import { CurrentUserState, SyncUserStoreOptions, User } from "@/types";
 import { _, dynamic } from "@zuzjs/core";
@@ -56,7 +56,7 @@ export const ensureStores = (
     });
 };
 
-export const useCurrentUser = () => {
+export const useCurrentUser = (waitForBootstrap = false) => {
     const [currentUser, setCurrentUser] = useState<CurrentUserState>({
         user: null,
         isLoading: true,
@@ -64,6 +64,12 @@ export const useCurrentUser = () => {
 
     useEffect(() => {
         const unsubscribe = onAuthStateChanged((user) => {
+            // Avoid wiping SSR-hydrated session state during initial mount before
+            // parent AuthWrapper's useEffect calls hydrateAuthState().
+            if (waitForBootstrap && !user && !flare.isBootstrapAttempted()) {
+                return;
+            }
+
             const nextUser = (() => {
                 const candidate = user as (FlareAuthUser & { id?: string | null }) | null;
                 const nextId = candidate?.uid ?? candidate?.id;
@@ -89,7 +95,7 @@ export const useCurrentUser = () => {
         return () => {
             unsubscribe?.();
         };
-    }, []);
+    }, [waitForBootstrap]);
 
     return currentUser;
 };
@@ -122,7 +128,7 @@ export const useSessionHook = (options?: SyncUserStoreOptions) => {
             prev.loading === next.loading,
     );
 
-    const authState = useCurrentUser();
+    const authState = useCurrentUser(options?.waitForBootstrap === true);
     const { dispatch: sessionDispatch } = useStore(Store.Session);
 
     const rawAuthUser = (authState.user ?? {}) as Record<string, unknown>;

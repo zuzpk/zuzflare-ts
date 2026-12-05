@@ -42,4 +42,5 @@ export type CurrentUserState = {
 export type SyncUserStoreOptions = {
     includeName?: boolean;
     clearOnSignOut?: boolean;
+    waitForBootstrap?: boolean;
 }

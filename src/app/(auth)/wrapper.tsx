@@ -1,6 +1,6 @@
 "use client";
 import { FB_PIXEL_ID, GA_MEASUREMENT_ID } from "@/config";
-import { hydrateAuthState } from "@/flare";
+import { flare, hydrateAuthState } from "@/flare";
 import { Store } from "@/store";
 import { User } from "@/types";
 import { AuthConfigResponse } from "@zuzjs/flare";
@@ -8,6 +8,21 @@ import { useFacebookPixel, useGoogleTagManager } from "@zuzjs/hooks";
 import { useStore } from "@zuzjs/store";
 import { ReactNode, useEffect } from "react";
 import { ensureStores, SessionProvider } from "../providers/session";
+
+async function fetchClientTicket(): Promise<string | null> {
+    try {
+        const res = await fetch("/@/flare/ticket", {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+        });
+        if (!res.ok) return null;
+        const json = (await res.json().catch(() => null)) as { ticket?: unknown } | null;
+        return typeof json?.ticket === "string" && json.ticket.length > 0 ? json.ticket : null;
+    } catch {
+        return null;
+    }
+}
 
 const AuthWrapper = ({
     children,
@@ -47,6 +62,8 @@ const AuthWrapper = ({
     }, [authConfig, appDispatch]);
 
     useEffect(() => {
+        let cancelled = false;
+
         userDispatch({
             ...restCurrentUser,
             uid: normalizedUid,
@@ -63,11 +80,63 @@ const AuthWrapper = ({
             return;
         }
 
-        hydrateAuthState(currentUser, {
-            source: "wrapper.initial",
-            markBootstrapAttempted: true,
-            syncSocket: true,
-        }).catch(() => undefined);
+        const bootstrapSocketAuth = async () => {
+            if (flare.connectionState === "disconnected") {
+                flare.connect();
+            }
+
+            const initialTicket =
+                typeof currentUser.ticket === "string" && currentUser.ticket.length > 0
+                    ? currentUser.ticket
+                    : await fetchClientTicket();
+
+            if (cancelled) return;
+
+            await hydrateAuthState(
+                {
+                    ...currentUser,
+                    ...(initialTicket ? { ticket: initialTicket } : {}),
+                },
+                {
+                    source: "wrapper.initial",
+                    markBootstrapAttempted: true,
+                    syncSocket: true,
+                },
+            ).catch(() => undefined);
+
+            if (cancelled) return;
+
+            const internalClient = flare as unknown as {
+                socketAuthUid?: string;
+                authSession?: { accessToken?: string } | null;
+            };
+            const socketAuthenticated =
+                internalClient.socketAuthUid === normalizedUid ||
+                Boolean(internalClient.authSession?.accessToken);
+
+            if (!socketAuthenticated) {
+                const retryTicket = await fetchClientTicket();
+                if (!cancelled && retryTicket) {
+                    await hydrateAuthState(
+                        {
+                            ...currentUser,
+                            ticket: retryTicket,
+                        },
+                        {
+                            source: "wrapper.ticket_retry",
+                            markBootstrapAttempted: true,
+                            syncSocket: true,
+                        },
+                    ).catch(() => undefined);
+                }
+            }
+        };
+
+        void bootstrapSocketAuth();
+
+        return () => {
+            cancelled = true;
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [
         normalizedUid,
@@ -81,7 +150,7 @@ const AuthWrapper = ({
     ]);
 
     return (
-        <SessionProvider options={{ clearOnSignOut: true }}>
+        <SessionProvider options={{ clearOnSignOut: true, waitForBootstrap: true }}>
             {children}
         </SessionProvider>
     );

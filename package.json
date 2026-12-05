@@ -1,6 +1,6 @@
 {
   "name": "zuzflare-ts",
-  "version": "1.1.23",
+  "version": "1.1.24",
   "private": true,
   "scripts": {
     "dev": "concurrently -n \"ZUZJS-UI,ZAPP\" -c \"blue,green\" \"zuzjs watch\" \"node zuz.js mode=dev dir=.next.dev\" \"next dev -p 3000\"",
@@ -11,8 +11,8 @@
   },
   "dependencies": {
     "@zuzjs/core": "^0.3.27",
-    "@zuzjs/flare": "^0.2.45",
-    "@zuzjs/flare-admin": "^0.1.29",
+    "@zuzjs/flare": "^0.2.46",
+    "@zuzjs/flare-admin": "^0.1.30",
     "@zuzjs/hooks": "^0.1.36",
     "@zuzjs/logger": "^0.1.9",
     "@zuzjs/store": "^0.1.8",
